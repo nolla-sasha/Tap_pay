@@ -16,6 +16,13 @@ const io = new Server(server, {
   },
 });
 
+io.on('connection', (socket) => {
+  console.log('Socket connected:', socket.id);
+  socket.on('disconnect', (reason) => {
+    console.log('Socket disconnected:', socket.id, reason);
+  });
+});
+
 app.use(cors({ origin: process.env.ALLOWED_ORIGINS?.split(',') || '*' }));
 app.use(express.json());
 
@@ -64,8 +71,20 @@ mqttClient.on('message', (topic, message) => {
     console.log(`MQTT rx ${topic}:`, data);
 
     if (topic.endsWith('card/status')) {
+      console.log('Emitting socket event: card-status');
+      ScanEvent.create({
+        eventType: 'card-status',
+        uid: typeof data?.uid === 'string' ? data.uid : undefined,
+        payload: data,
+      }).catch((err) => console.error('Failed to persist card-status scan:', err.message));
       io.emit('card-status', data);
     } else if (topic.endsWith('card/balance')) {
+      console.log('Emitting socket event: card-balance');
+      ScanEvent.create({
+        eventType: 'card-balance',
+        uid: typeof data?.uid === 'string' ? data.uid : undefined,
+        payload: data,
+      }).catch((err) => console.error('Failed to persist card-balance scan:', err.message));
       io.emit('card-balance', data);
     }
     // Add more topic handlers here if needed (status, etc.)
@@ -120,19 +139,43 @@ const transactionSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+const scanEventSchema = new mongoose.Schema(
+  {
+    eventType: { type: String, enum: ['card-status', 'card-balance'], required: true },
+    uid: { type: String, trim: true },
+    payload: { type: mongoose.Schema.Types.Mixed, required: true },
+  },
+  { timestamps: true }
+);
+
 const Card = mongoose.model('Card', cardSchema);
 const Transaction = mongoose.model('Transaction', transactionSchema);
+const ScanEvent = mongoose.model('ScanEvent', scanEventSchema);
 
 // ────────────────────────────────────────────────
 // Routes
 // ────────────────────────────────────────────────
 
 app.get('/health', (req, res) => {
+  const dbReadyState = mongoose.connection?.readyState;
+  const dbConnected = dbReadyState === 1;
   res.json({
     status: 'ok',
     uptime: process.uptime(),
     mqttConnected: mqttClient.connected,
+    dbConnected,
+    dbReadyState,
   });
+});
+
+app.get('/latest-scan', async (req, res) => {
+  try {
+    const latest = await ScanEvent.findOne().sort({ createdAt: -1 });
+    if (!latest) return res.status(404).json({ error: 'No scans yet' });
+    res.json(latest);
+  } catch (err) {
+    res.status(500).json({ error: 'Failed to fetch latest scan' });
+  }
 });
 
 app.post('/topup', async (req, res) => {
@@ -167,6 +210,21 @@ app.post('/topup', async (req, res) => {
     }
 
     await card.save();
+
+    // Notify device(s) of requested top-up (device subscribes to `card/topup`)
+    const topupTopic = `${process.env.MQTT_TOPIC_PREFIX}card/topup`;
+    mqttClient.publish(
+      topupTopic,
+      JSON.stringify({
+        uid: card.uid,
+        amount,
+        timestamp: new Date().toISOString(),
+      }),
+      { qos: 1 },
+      (err) => {
+        if (err) console.error('MQTT topup publish failed:', err.message);
+      }
+    );
 
     const tx = await Transaction.create({
       uid: card.uid,

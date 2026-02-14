@@ -1,11 +1,11 @@
 :root {
-  --dark-green: #0a5c4a;
-  --dark-green-darker: #074339;
-  --light-orange: #ffb07c;
-  --light-orange-hover: #ff9252;
-  --bg-dark: #0b1e19;
-  --card-bg: rgba(10, 92, 74, 0.10);
-  --glass-border: rgba(255, 176, 124, 0.14);
+  --dark-blue: #1a365d;
+  --dark-blue-darker: #0f2d52;
+  --light-orange: #63b3ed;
+  --light-orange-hover: #4299e1;
+  --bg-dark: #0f1a2e;
+  --card-bg: rgba(26, 54, 93, 0.15);
+  --glass-border: rgba(99, 179, 237, 0.2);
   --text-white: #ffffff;
   --text-light: #f0f0f0;
   --text-muted: #a8c0bb;
@@ -35,7 +35,7 @@ body {
 /* ──────────────── Sidebar ──────────────── */
 .sidebar {
   width: var(--sidebar-width);
-  background: var(--dark-green-darker);
+  background: var(--dark-blue-darker);
   border-right: 1px solid var(--glass-border);
   display: flex;
   flex-direction: column;
@@ -284,7 +284,7 @@ body {
   max-width: 320px;
   height: 190px;
   margin: 0 auto;
-  background: linear-gradient(135deg, var(--dark-green) 0%, var(--dark-green-darker) 100%);
+  background: linear-gradient(135deg, var(--dark-blue) 0%, var(--dark-blue-darker) 100%);
   border: 1px solid rgba(255, 255, 255, 0.15);
   border-radius: 1.25rem;
   padding: 1.8rem;

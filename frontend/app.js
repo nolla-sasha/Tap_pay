@@ -1,5 +1,3 @@
-const socket = io(BACKEND_URL);
-
 const statusDisplay = document.getElementById('status-display');
 const uidInput = document.getElementById('uid');
 const holderNameInput = document.getElementById('holderName');
@@ -29,6 +27,9 @@ const uptimeEl = document.getElementById('uptime');
 let lastScannedUid = null;
 let currentCardData = null;
 let startTime = Date.now();
+let lastLatestScanId = null;
+let lastCardDetectionTime = 0;
+const CARD_REMOVAL_TIMEOUT = 3000; // 3 seconds
 
 // Load saved amount from localStorage
 const savedAmount = localStorage.getItem('topupAmount');
@@ -53,27 +54,7 @@ setInterval(() => {
   uptimeEl.textContent = `${String(hours).padStart(2, '0')}:${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`;
 }, 1000);
 
-// Socket connection events
-socket.on('connect', async () => {
-  console.log('Connected to backend server');
-  updateSystemStatus('backend', true);
-  connectionIndicator.classList.add('connected');
-
-  // Check backend health for MQTT and DB status
-  await checkBackendHealth();
-
-  // Load initial stats
-  loadStats();
-});
-
-socket.on('disconnect', () => {
-  console.log('Disconnected from backend server');
-  updateSystemStatus('backend', false);
-  updateSystemStatus('mqtt', false);
-  connectionIndicator.classList.remove('connected');
-});
-
-socket.on('card-status', async (data) => {
+async function handleCardStatus(data) {
   lastScannedUid = data.uid;
   uidInput.value = data.uid;
   topupBtn.disabled = false;
@@ -114,6 +95,7 @@ socket.on('card-status', async (data) => {
       await loadTransactionHistory(data.uid);
       updateSystemStatus('db', true);
     } else {
+      console.warn('Card not found in DB, treating as new card. Status:', response.status);
       // New card - allow entering holder name
       currentCardData = null;
       holderNameInput.value = '';
@@ -157,9 +139,9 @@ socket.on('card-status', async (data) => {
 
     transactionHistory.innerHTML = '<p style="text-align: center; color: #ef4444; padding: 20px;">Failed to load transactions</p>';
   }
-});
+}
 
-socket.on('card-balance', (data) => {
+function handleCardBalance(data) {
   // Update Visual Card if this card is still active
   if (data.uid === lastScannedUid) {
     cardBalanceDisplay.textContent = `$${data.new_balance.toFixed(2)}`;
@@ -182,7 +164,49 @@ socket.on('card-balance', (data) => {
             <span class="data-value" style="color: #6366f1;">$${data.new_balance.toFixed(2)}</span>
         </div>
     `;
-});
+}
+
+function handleCardRemoval() {
+  lastScannedUid = null;
+  currentCardData = null;
+  
+  // Clear the display
+  statusDisplay.innerHTML = '<div class="text-center py-4 text-gray-500">Please tap your card</div>';
+  cardVisual.classList.remove('active');
+  cardUidDisplay.textContent = 'No Card';
+  cardBalanceDisplay.textContent = '$0.00';
+  uidInput.value = '';
+  holderNameInput.value = '';
+  holderNameInput.readOnly = true;
+  topupBtn.disabled = true;
+  transactionHistory.innerHTML = '<p style="text-align: center; color: #94a3b8; padding: 20px;">No transaction history</p>';
+}
+
+async function pollLatestScan() {
+  try {
+    const response = await fetch(`${BACKEND_URL}/latest-scan`);
+    if (!response.ok) return;
+    const latest = await response.json();
+    if (!latest?._id) return;
+
+    // Check if this is a new scan
+    if (latest._id !== lastLatestScanId) {
+      lastLatestScanId = latest._id;
+      lastCardDetectionTime = Date.now();
+
+      if (latest.eventType === 'card-status' && latest.payload) {
+        await handleCardStatus(latest.payload);
+      } else if (latest.eventType === 'card-balance' && latest.payload) {
+        handleCardBalance(latest.payload);
+      }
+    } else if (lastScannedUid && (Date.now() - lastCardDetectionTime > CARD_REMOVAL_TIMEOUT)) {
+      // If we haven't seen a card scan in a while, assume card was removed
+      handleCardRemoval();
+    }
+  } catch (err) {
+    // ignore polling errors
+  }
+}
 
 topupBtn.addEventListener('click', async () => {
   const amount = parseFloat(amountInput.value);
@@ -277,13 +301,17 @@ async function checkBackendHealth() {
     const response = await fetch(`${BACKEND_URL}/health`);
     if (response.ok) {
       const health = await response.json();
+      updateSystemStatus('backend', true);
+      connectionIndicator.classList.add('connected');
       updateSystemStatus('mqtt', health.mqttConnected);
-      updateSystemStatus('db', true); // If health returns, backend is connected to some DB state or continuing without it
+      updateSystemStatus('db', Boolean(health.dbConnected));
     }
   } catch (err) {
     console.error('Failed to check backend health:', err);
+    updateSystemStatus('backend', false);
     updateSystemStatus('mqtt', false);
     updateSystemStatus('db', false);
+    connectionIndicator.classList.remove('connected');
   }
 }
 
@@ -307,7 +335,7 @@ async function loadStats() {
       const transactions = await transactionsResponse.json();
       const today = new Date().toDateString();
       const todayTransactions = transactions.filter(tx =>
-        new Date(tx.timestamp).toDateString() === today
+        new Date(tx.createdAt || tx.timestamp).toDateString() === today
       );
       todayTransactionsEl.textContent = todayTransactions.length;
 
@@ -346,7 +374,7 @@ async function loadTransactionHistory(uid) {
     // Build transaction list HTML
     let html = '<div class="transaction-items">';
     transactions.forEach(tx => {
-      const date = new Date(tx.timestamp);
+      const date = new Date(tx.createdAt || tx.timestamp);
       const dateStr = date.toLocaleDateString();
       const timeStr = date.toLocaleTimeString();
       const typeClass = tx.type === 'topup' ? 'topup' : 'debit';
@@ -379,3 +407,9 @@ async function loadTransactionHistory(uid) {
 
 // Initial stats load
 loadStats();
+
+// Periodic polling for backend health + latest scan
+checkBackendHealth();
+setInterval(checkBackendHealth, 5000);
+pollLatestScan();
+setInterval(pollLatestScan, 1000);
